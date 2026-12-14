@@ -1,0 +1,647 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini Runner</title>
+
+<style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    background: #000;
+    color: white;
+    font-family: monospace;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+}
+
+.game {
+    width: 90%;
+    max-width: 750px;
+    text-align: center;
+}
+
+h2 {
+    font-size: 18px;
+    letter-spacing: 4px;
+    margin-bottom: 15px;
+}
+
+#message {
+    height: 55px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin-bottom: 15px;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 3px;
+    opacity: 0;
+    transform: translateY(-10px);
+    transition: opacity 0.3s, transform 0.3s;
+}
+
+#message.show {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+canvas {
+    width: 100%;
+    display: block;
+    border-bottom: 2px solid white;
+    border-radius: 4px;
+}
+
+.stats {
+    display: flex;
+    justify-content: center;
+    gap: 25px;
+    flex-wrap: wrap;
+    margin-top: 17px;
+    font-size: 13px;
+}
+
+#score {
+    color: white;
+}
+
+#coins {
+    color: #ffd66b;
+}
+
+#best {
+    color: #b9a4ff;
+}
+
+.info {
+    margin-top: 17px;
+    color: #888;
+    font-size: 12px;
+    letter-spacing: 2px;
+}
+
+button {
+    background: transparent;
+    color: white;
+    border: 1px solid white;
+    padding: 10px 25px;
+    margin-top: 20px;
+    cursor: pointer;
+    font-family: monospace;
+}
+
+button:hover {
+    background: white;
+    color: black;
+}
+</style>
+</head>
+
+<body>
+
+<div class="game">
+    <h2>MINI RUNNER</h2>
+
+    <div id="message"></div>
+
+    <canvas id="canvas" width="750" height="220"></canvas>
+
+    <div class="stats">
+        <span id="score">SCORE: 0</span>
+        <span id="coins">COINS: 0</span>
+        <span id="best">BEST: 0</span>
+    </div>
+
+    <div class="info">PRESS SPACE OR CLICK TO JUMP</div>
+    <button onclick="restart()">RESTART</button>
+</div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const scoreText = document.getElementById("score");
+const coinsText = document.getElementById("coins");
+const bestText = document.getElementById("best");
+const messageText = document.getElementById("message");
+
+let player, obstacles, coins;
+let score, bonusPoints, speed, gameOver, frame;
+let coinCount = 0;
+let bestScore = 0;
+let reachedMilestones = [];
+let messageTimeout;
+let nextObstacle = 100;
+let nextCoin = 120;
+
+const skyColors = [
+    { score: 0, color: "#080B1C" },
+    { score: 300, color: "#211536" },
+    { score: 600, color: "#402044" },
+    { score: 1000, color: "#172B3A" },
+    { score: 1500, color: "#30204D" }
+];
+
+const milestones = [
+    { score: 100, text: "NICE START!" },
+    { score: 250, text: "KEEP GOING!" },
+    { score: 500, text: "UNSTOPPABLE!" },
+    { score: 750, text: "BUILT DIFFERENT!" },
+    { score: 1000, text: "LEGENDARY!" },
+    { score: 1500, text: "TOUCH GRASS? NEVER!" },
+    { score: 2000, text: "ABSOLUTE MACHINE!" }
+];
+
+const gameOverMessages = [
+    "SKILL ISSUE?", "TOO SLOW!", "WAS THAT YOUR BEST?",
+    "YOU HAD ONE JOB.", "THE OBSTACLE WON.",
+    "YOUR REFLEXES LEFT THE CHAT.",
+    "NICE TRY. NOT REALLY.", "EMBARRASSING.",
+    "BET YOU CAN'T BEAT THAT.", "GO TOUCH GRASS.",
+    "IS THAT ALL YOU GOT?", "REALLY? AGAIN?",
+    "404: SKILL NOT FOUND."
+];
+
+function getSkyColor(currentScore) {
+    let current = skyColors[0];
+    let next = skyColors[1];
+
+    for (let i = 0; i < skyColors.length - 1; i++) {
+        if (currentScore >= skyColors[i].score) {
+            current = skyColors[i];
+            next = skyColors[i + 1];
+        }
+    }
+
+    if (currentScore >= skyColors[skyColors.length - 1].score) {
+        return skyColors[skyColors.length - 1].color;
+    }
+
+    const progress = Math.max(0, Math.min(1,
+        (currentScore - current.score) /
+        (next.score - current.score)
+    ));
+
+    const a = current.color.match(/\w\w/g).map(v => parseInt(v, 16));
+    const b = next.color.match(/\w\w/g).map(v => parseInt(v, 16));
+
+    const rgb = a.map((v, i) =>
+        Math.round(v + (b[i] - v) * progress)
+    );
+
+    return "#" + rgb.map(v =>
+        v.toString(16).padStart(2, "0")
+    ).join("");
+}
+
+// GHOST
+function drawGhost() {
+    const x = player.x;
+    const y = player.y;
+    const bob = player.jumping ? 0 : Math.sin(frame * 0.12) * 2;
+
+    ctx.save();
+    ctx.translate(x, y + bob);
+
+    ctx.fillStyle = "white";
+    ctx.beginPath();
+    ctx.moveTo(0, 35);
+    ctx.lineTo(0, 13);
+    ctx.arc(14, 13, 14, Math.PI, 0);
+    ctx.lineTo(28, 35);
+    ctx.quadraticCurveTo(24, 30, 20, 35);
+    ctx.quadraticCurveTo(14, 40, 10, 35);
+    ctx.quadraticCurveTo(5, 30, 0, 35);
+    ctx.fill();
+
+    ctx.fillStyle = "#111";
+    ctx.beginPath();
+    ctx.arc(9, 15, 2, 0, Math.PI * 2);
+    ctx.arc(20, 15, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(14.5, 19, 3, 0.15, Math.PI - 0.15);
+    ctx.strokeStyle = "#111";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.restore();
+}
+
+// MESSAGES
+function showMessage(text, duration = 1800) {
+    clearTimeout(messageTimeout);
+    messageText.textContent = text;
+    messageText.classList.add("show");
+
+    messageTimeout = setTimeout(() => {
+        messageText.classList.remove("show");
+    }, duration);
+}
+
+// OBSTACLE GENERATION
+function createObstacle() {
+    const types = ["crystal", "block", "pillar", "flying"];
+    const type = types[Math.floor(Math.random() * types.length)];
+
+    const obstacle = {
+        x: canvas.width,
+        type,
+        width: 25,
+        height: 35,
+        y: 165
+    };
+
+    if (type === "crystal") {
+        obstacle.width = 30;
+        obstacle.height = 34;
+        obstacle.y = 166;
+    }
+
+    if (type === "block") {
+        obstacle.width = 28;
+        obstacle.height = 37;
+        obstacle.y = 163;
+    }
+
+    if (type === "pillar") {
+        obstacle.width = 25;
+        obstacle.height = 52;
+        obstacle.y = 148;
+    }
+
+    if (type === "flying") {
+        obstacle.width = 32;
+        obstacle.height = 19;
+        obstacle.y = 112 + Math.random() * 35;
+    }
+
+    obstacles.push(obstacle);
+
+    if (Math.random() < 0.18) {
+        obstacles.push({
+            ...obstacle,
+            x: canvas.width + 48 + Math.random() * 20
+        });
+    }
+}
+
+// DRAW PRETTIER OBSTACLES
+function drawObstacle(o) {
+    ctx.save();
+
+    if (o.type === "crystal") {
+        // Crystal spike
+        const gradient = ctx.createLinearGradient(
+            o.x, o.y, o.x + o.width, 200
+        );
+
+        gradient.addColorStop(0, "#ffc6ed");
+        gradient.addColorStop(1, "#a98aff");
+
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.moveTo(o.x, 200);
+        ctx.lineTo(o.x + o.width / 2, o.y);
+        ctx.lineTo(o.x + o.width, 200);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = "#fff0ff";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+    }
+
+    else if (o.type === "block") {
+        ctx.fillStyle = "#c3a5ff";
+        ctx.shadowColor = "#b38aff";
+        ctx.shadowBlur = 9;
+
+        ctx.beginPath();
+        ctx.roundRect(o.x, o.y, o.width, o.height, 6);
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "#f1eaff";
+        ctx.fillRect(o.x + 7, o.y + 8, 4, 4);
+        ctx.fillRect(o.x + 17, o.y + 8, 4, 4);
+    }
+
+    else if (o.type === "pillar") {
+        ctx.fillStyle = "#ffb6d9";
+        ctx.shadowColor = "#ff83c2";
+        ctx.shadowBlur = 10;
+
+        ctx.beginPath();
+        ctx.roundRect(o.x, o.y, o.width, o.height, [7, 7, 2, 2]);
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "#fff0f8";
+        ctx.fillRect(o.x + 5, o.y + 9, 4, 4);
+    }
+
+    else if (o.type === "flying") {
+        const bob = Math.sin(frame * 0.13 + o.x) * 3;
+
+        ctx.translate(0, bob);
+
+        ctx.fillStyle = "#9de8ed";
+        ctx.shadowColor = "#7be4ef";
+        ctx.shadowBlur = 10;
+
+        ctx.beginPath();
+        ctx.ellipse(
+            o.x + 16, o.y + 9, 15, 9, 0, 0, Math.PI * 2
+        );
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+
+        // Wings
+        ctx.fillStyle = "#e0ffff";
+        ctx.beginPath();
+        ctx.ellipse(o.x + 5, o.y, 7, 5, -0.5, 0, Math.PI * 2);
+        ctx.ellipse(o.x + 27, o.y, 7, 5, 0.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Eyes
+        ctx.fillStyle = "#253047";
+        ctx.fillRect(o.x + 10, o.y + 6, 3, 3);
+        ctx.fillRect(o.x + 20, o.y + 6, 3, 3);
+    }
+
+    ctx.restore();
+}
+
+// COIN GENERATION
+function createCoin() {
+    const heights = [95, 115, 135, 150];
+
+    coins.push({
+        x: canvas.width,
+        y: heights[Math.floor(Math.random() * heights.length)],
+        radius: 9,
+        collected: false,
+        rotation: 0
+    });
+}
+
+// DRAW GOLD COINS
+function drawCoin(c) {
+    c.rotation += 0.09;
+
+    const scale = Math.max(0.2, Math.abs(Math.cos(c.rotation)));
+
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(scale, 1);
+
+    ctx.shadowColor = "#ffd45c";
+    ctx.shadowBlur = 12;
+
+    ctx.fillStyle = "#ffcf58";
+    ctx.beginPath();
+    ctx.arc(0, 0, c.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = "#fff2a8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#fff8d5";
+    ctx.fillRect(-1, -5, 2, 10);
+
+    ctx.restore();
+}
+
+// RESTART
+function restart() {
+    clearTimeout(messageTimeout);
+
+    player = {
+        x: 65,
+        y: 165,
+        width: 28,
+        height: 35,
+        velocity: 0,
+        jumping: false
+    };
+
+    obstacles = [];
+    coins = [];
+
+    score = 0;
+    bonusPoints = 0;
+    coinCount = 0;
+    speed = 5;
+    gameOver = false;
+    frame = 0;
+
+    nextObstacle = 100;
+    nextCoin = 120;
+    reachedMilestones = [];
+
+    messageText.classList.remove("show");
+
+    updateStats();
+    loop();
+}
+
+function updateStats() {
+    const currentScore = Math.floor(score / 5) + bonusPoints;
+
+    scoreText.textContent = "SCORE: " + currentScore;
+    coinsText.textContent = "COINS: " + coinCount;
+    bestText.textContent = "BEST: " + bestScore;
+}
+
+// CONTROLS
+function jump() {
+    if (!gameOver && !player.jumping) {
+        player.velocity = -12;
+        player.jumping = true;
+    }
+}
+
+document.addEventListener("keydown", e => {
+    if (e.code === "Space") {
+        e.preventDefault();
+        jump();
+    }
+});
+
+canvas.addEventListener("click", jump);
+
+// MAIN GAME LOOP
+function loop() {
+    if (gameOver) return;
+
+    const currentScore = Math.floor(score / 5) + bonusPoints;
+
+    // Sky
+    ctx.fillStyle = getSkyColor(currentScore);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Decorative stars
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+
+    for (let i = 0; i < 18; i++) {
+        const x = (i * 97 + frame * 0.08) % canvas.width;
+        const y = (i * 37) % 175;
+
+        ctx.fillRect(x, y, 2, 2);
+    }
+
+    // Ground
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 200, canvas.width, 2);
+
+    // Ghost physics
+    player.y += player.velocity;
+    player.velocity += 0.6;
+
+    if (player.y >= 165) {
+        player.y = 165;
+        player.velocity = 0;
+        player.jumping = false;
+    }
+
+    drawGhost();
+
+    // Obstacles
+    frame++;
+
+    if (frame >= nextObstacle) {
+        createObstacle();
+
+        const minDelay = Math.max(42, 85 - speed * 3);
+        const maxDelay = Math.max(65, 125 - speed * 2);
+
+        nextObstacle = frame +
+            minDelay + Math.random() * (maxDelay - minDelay);
+    }
+
+    obstacles.forEach(o => {
+        o.x -= speed;
+        drawObstacle(o);
+
+        const padding = 5;
+
+        if (
+            player.x + padding < o.x + o.width - padding &&
+            player.x + player.width - padding > o.x + padding &&
+            player.y + padding < o.y + o.height &&
+            player.y + player.height - padding > o.y
+        ) {
+            endGame();
+        }
+    });
+
+    obstacles = obstacles.filter(o => o.x > -50);
+
+    // Coins appear independently
+    if (frame >= nextCoin) {
+        createCoin();
+        nextCoin = frame + 85 + Math.random() * 90;
+    }
+
+    // Move and collect coins
+    coins.forEach(c => {
+        c.x -= speed;
+        drawCoin(c);
+
+        const dx = (player.x + 14) - c.x;
+        const dy = (player.y + 17) - c.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance < 24 && !c.collected) {
+            c.collected = true;
+            coinCount++;
+            bonusPoints += 25;
+
+            showMessage("+25 POINTS! NICE CATCH!", 1100);
+        }
+    });
+
+    coins = coins.filter(c => c.x > -20 && !c.collected);
+
+    // Score
+    score++;
+    const newScore = Math.floor(score / 5) + bonusPoints;
+
+    if (score % 500 === 0) {
+        speed += 0.5;
+    }
+
+    updateStats();
+
+    // Milestones
+    milestones.forEach(m => {
+        if (
+            newScore >= m.score &&
+            !reachedMilestones.includes(m.score)
+        ) {
+            reachedMilestones.push(m.score);
+            showMessage(m.text);
+        }
+    });
+
+    if (!gameOver) {
+        requestAnimationFrame(loop);
+    }
+}
+
+// GAME OVER
+function endGame() {
+    if (gameOver) return;
+
+    gameOver = true;
+
+    const finalScore = Math.floor(score / 5) + bonusPoints;
+    const newRecord = finalScore > bestScore;
+
+    if (newRecord) {
+        bestScore = finalScore;
+    }
+
+    updateStats();
+
+    const phrase = newRecord
+        ? "NEW RECORD! LUCKY YOU."
+        : gameOverMessages[
+            Math.floor(Math.random() * gameOverMessages.length)
+        ];
+
+    showMessage(phrase, 5000);
+
+    ctx.fillStyle = getSkyColor(finalScore);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 200, canvas.width, 2);
+
+    ctx.font = "12px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("PRESS RESTART TO TRY AGAIN", 375, 120);
+}
+
+restart();
+</script>
+
+</body>
+</html>
