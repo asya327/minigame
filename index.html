@@ -82,26 +82,35 @@ canvas {
     color: #b9a4ff;
 }
 
-.info {
-    margin-top: 17px;
-    color: #888;
-    font-size: 12px;
-    letter-spacing: 2px;
+#powerups { display: none; }
+
+.controls {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    margin-top: 9px;
 }
 
-button {
-    background: transparent;
-    color: white;
-    border: 1px solid white;
-    padding: 10px 25px;
-    margin-top: 20px;
+button:disabled { opacity: .4; cursor: not-allowed; }
+
+.controls button {
+    width: 28px;
+    height: 25px;
+    padding: 0;
+    margin: 0;
+    border: 1px solid #555;
+    border-radius: 5px;
+    color: #aaa;
+    background: #090909;
+    font-size: 15px;
+    line-height: 1;
     cursor: pointer;
-    font-family: monospace;
 }
-
-button:hover {
-    background: white;
-    color: black;
+.controls button:hover {
+    color: white;
+    border-color: #b99aff;
+    background: #171020;
 }
 </style>
 </head>
@@ -121,8 +130,10 @@ button:hover {
         <span id="best">BEST: 0</span>
     </div>
 
-    <div class="info">PRESS SPACE OR CLICK TO JUMP</div>
-    <button onclick="restart()">RESTART</button>
+    <div class="controls">
+        <button id="pauseButton" onclick="togglePause()" aria-label="Pause" title="Pause">⏸</button>
+        <button id="restartButton" onclick="restart(true)" aria-label="Restart" title="Restart">↻</button>
+    </div>
 </div>
 
 <script>
@@ -133,15 +144,29 @@ const scoreText = document.getElementById("score");
 const coinsText = document.getElementById("coins");
 const bestText = document.getElementById("best");
 const messageText = document.getElementById("message");
+const pauseButton = document.getElementById("pauseButton");
 
-let player, obstacles, coins;
-let score, bonusPoints, speed, gameOver, frame;
+let player, obstacles, coins, powerups, groundGaps;
+let score, bonusPoints, speed, gameOver, paused, frame;
+let gameStarted = false;
+let cutscene = null;
+let cutscenePlayed = false;
+let greySpawned = false;
+let encounterState = null;
+let dayMode = false;
+let post1000Mode = false;
+let shieldUntil = 0;
+let magnetUntil = 0;
+let powerupNotice = "";
+let powerupNoticeUntil = 0;
+let animationPending = false;
 let coinCount = 0;
 let bestScore = 0;
 let reachedMilestones = [];
 let messageTimeout;
 let nextObstacle = 100;
 let nextCoin = 120;
+let nextGap = 210;
 
 const skyColors = [
     { score: 0, color: "#080B1C" },
@@ -212,7 +237,18 @@ function drawGhost() {
     ctx.save();
     ctx.translate(x, y + bob);
 
-    ctx.fillStyle = "white";
+    if (frame < shieldUntil) {
+        ctx.beginPath();
+        ctx.arc(14, 18, 27, 0, Math.PI * 2);
+        ctx.strokeStyle = "#72eaff";
+        ctx.lineWidth = 3;
+        ctx.shadowColor = "#72eaff";
+        ctx.shadowBlur = 15;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+    }
+
+    ctx.fillStyle = player.color || "#ffffff";
     ctx.beginPath();
     ctx.moveTo(0, 35);
     ctx.lineTo(0, 13);
@@ -251,7 +287,8 @@ function showMessage(text, duration = 1800) {
 
 // OBSTACLE GENERATION
 function createObstacle() {
-    const types = ["crystal", "block", "pillar", "flying"];
+    // Keep every original obstacle and add one taller pink vertical obstacle.
+    const types = ["crystal", "block", "pillar", "flying", "tallpink"];
     const type = types[Math.floor(Math.random() * types.length)];
 
     const obstacle = {
@@ -263,35 +300,43 @@ function createObstacle() {
     };
 
     if (type === "crystal") {
-        obstacle.width = 30;
-        obstacle.height = 34;
-        obstacle.y = 166;
+        obstacle.width = 25 + Math.random() * 14;
+        obstacle.height = 30 + Math.random() * 15;
+        obstacle.y = 200 - obstacle.height;
     }
 
     if (type === "block") {
-        obstacle.width = 28;
-        obstacle.height = 37;
-        obstacle.y = 163;
+        obstacle.width = 25 + Math.random() * 18;
+        obstacle.height = 32 + Math.random() * 18;
+        obstacle.y = 200 - obstacle.height;
     }
 
     if (type === "pillar") {
-        obstacle.width = 25;
-        obstacle.height = 52;
-        obstacle.y = 148;
+        obstacle.width = 22 + Math.random() * 12;
+        obstacle.height = 48 + Math.random() * 18;
+        obstacle.y = 200 - obstacle.height;
     }
 
     if (type === "flying") {
-        obstacle.width = 32;
-        obstacle.height = 19;
-        obstacle.y = 112 + Math.random() * 35;
+        obstacle.width = 34;
+        obstacle.height = 22;
+        obstacle.y = 105 + Math.random() * 42;
+    }
+
+    // New pink vertical obstacle: same narrow width and style, just taller.
+    if (type === "tallpink") {
+        obstacle.width = 22 + Math.random() * 10;
+        obstacle.height = 82 + Math.random() * 18;
+        obstacle.y = 200 - obstacle.height;
     }
 
     obstacles.push(obstacle);
 
-    if (Math.random() < 0.18) {
+    // Keep paired obstacles limited to smaller types so they remain fair.
+    if (["crystal", "block", "pillar"].includes(type) && Math.random() < 0.16) {
         obstacles.push({
             ...obstacle,
-            x: canvas.width + 48 + Math.random() * 20
+            x: canvas.width + 55 + Math.random() * 25
         });
     }
 }
@@ -300,14 +345,18 @@ function createObstacle() {
 function drawObstacle(o) {
     ctx.save();
 
-    if (o.type === "crystal") {
-        // Crystal spike
-        const gradient = ctx.createLinearGradient(
-            o.x, o.y, o.x + o.width, 200
-        );
-
-        gradient.addColorStop(0, "#ffc6ed");
-        gradient.addColorStop(1, "#a98aff");
+    if (o.type === "whiteghost") {
+        drawSceneGhost(o.x, o.y, "#ffffff", 0);
+    }
+    else if (o.type === "greyghost") {
+        drawSceneGhost(o.x, o.y, "#aeb4c2", Math.sin(frame * 0.22) * 2.5);
+    }
+    else if (o.type === "crystal") {
+        // After the encounter, use a restrained green shade that follows the sky brightness.
+        const shade = post1000Mode ? getPostSceneShade() : null;
+        const gradient = ctx.createLinearGradient(o.x, o.y, o.x + o.width, 200);
+        gradient.addColorStop(0, post1000Mode ? shade.greenLight : "#ffc6ed");
+        gradient.addColorStop(1, post1000Mode ? shade.greenDark : "#a98aff");
 
         ctx.fillStyle = gradient;
         ctx.beginPath();
@@ -323,8 +372,9 @@ function drawObstacle(o) {
     }
 
     else if (o.type === "block") {
-        ctx.fillStyle = "#c3a5ff";
-        ctx.shadowColor = "#b38aff";
+        const shade = post1000Mode ? getPostSceneShade() : null;
+        ctx.fillStyle = post1000Mode ? shade.plum : "#c3a5ff";
+        ctx.shadowColor = post1000Mode ? shade.plumGlow : "#b38aff";
         ctx.shadowBlur = 9;
 
         ctx.beginPath();
@@ -332,12 +382,12 @@ function drawObstacle(o) {
         ctx.fill();
 
         ctx.shadowBlur = 0;
-        ctx.fillStyle = "#f1eaff";
+        ctx.fillStyle = post1000Mode ? "#a9b29c" : "#f1eaff";
         ctx.fillRect(o.x + 7, o.y + 8, 4, 4);
         ctx.fillRect(o.x + 17, o.y + 8, 4, 4);
     }
 
-    else if (o.type === "pillar") {
+    else if (o.type === "pillar" || o.type === "tallpink") {
         ctx.fillStyle = "#ffb6d9";
         ctx.shadowColor = "#ff83c2";
         ctx.shadowBlur = 10;
@@ -351,34 +401,30 @@ function drawObstacle(o) {
         ctx.fillRect(o.x + 5, o.y + 9, 4, 4);
     }
 
+
     else if (o.type === "flying") {
         const bob = Math.sin(frame * 0.13 + o.x) * 3;
-
+        ctx.save();
         ctx.translate(0, bob);
-
-        ctx.fillStyle = "#9de8ed";
-        ctx.shadowColor = "#7be4ef";
-        ctx.shadowBlur = 10;
-
+        // Keep the original blue flying creature in both halves of the game.
+        ctx.fillStyle = "#70c9ff";
+        ctx.shadowColor = "#55baff";
+        ctx.shadowBlur = 11;
         ctx.beginPath();
-        ctx.ellipse(
-            o.x + 16, o.y + 9, 15, 9, 0, 0, Math.PI * 2
-        );
+        ctx.ellipse(o.x + 17, o.y + 11, 13, 8, 0, 0, Math.PI * 2);
         ctx.fill();
-
         ctx.shadowBlur = 0;
-
-        // Wings
-        ctx.fillStyle = "#e0ffff";
+        ctx.fillStyle = "#d8f4ff";
         ctx.beginPath();
-        ctx.ellipse(o.x + 5, o.y, 7, 5, -0.5, 0, Math.PI * 2);
-        ctx.ellipse(o.x + 27, o.y, 7, 5, 0.5, 0, Math.PI * 2);
+        ctx.ellipse(o.x + 8, o.y + 3, 6, 4, -0.6, 0, Math.PI * 2);
+        ctx.ellipse(o.x + 25, o.y + 3, 6, 4, 0.6, 0, Math.PI * 2);
         ctx.fill();
-
-        // Eyes
-        ctx.fillStyle = "#253047";
-        ctx.fillRect(o.x + 10, o.y + 6, 3, 3);
-        ctx.fillRect(o.x + 20, o.y + 6, 3, 3);
+        ctx.fillStyle = "#25364a";
+        ctx.beginPath();
+        ctx.arc(o.x + 13, o.y + 9, 1.5, 0, Math.PI * 2);
+        ctx.arc(o.x + 21, o.y + 9, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
     }
 
     ctx.restore();
@@ -429,8 +475,48 @@ function drawCoin(c) {
     ctx.restore();
 }
 
+// POWER-UPS: shield and magnet
+function createPowerup() {
+    const type = Math.random() < 0.5 ? "shield" : "magnet";
+    powerups.push({ x: canvas.width, y: 105 + Math.random() * 55, type, rotation: 0 });
+}
+
+function drawPowerup(p) {
+    p.rotation += 0.06;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(Math.sin(p.rotation) * 0.12);
+    ctx.shadowBlur = 13;
+    if (p.type === "shield") {
+        ctx.shadowColor = "#72eaff";
+        ctx.fillStyle = "#72eaff";
+        ctx.beginPath();
+        ctx.moveTo(0, -12);
+        ctx.quadraticCurveTo(13, -8, 11, 3);
+        ctx.quadraticCurveTo(8, 12, 0, 16);
+        ctx.quadraticCurveTo(-8, 12, -11, 3);
+        ctx.quadraticCurveTo(-13, -8, 0, -12);
+        ctx.fill();
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    } else {
+        ctx.shadowColor = "#ff72dc";
+        ctx.strokeStyle = "#ff8be5";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, -0.8, 4.8);
+        ctx.stroke();
+        ctx.fillStyle = "#fff0fc";
+        ctx.beginPath();
+        ctx.arc(0, 0, 3, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
 // RESTART
-function restart() {
+function restart(startNow = true) {
     clearTimeout(messageTimeout);
 
     player = {
@@ -439,27 +525,115 @@ function restart() {
         width: 28,
         height: 35,
         velocity: 0,
-        jumping: false
+        jumping: false,
+        jumpsUsed: 0,
+        color: "#ffffff"
     };
 
     obstacles = [];
     coins = [];
+    powerups = [];
+    groundGaps = [];
 
     score = 0;
     bonusPoints = 0;
     coinCount = 0;
     speed = 5;
     gameOver = false;
+    paused = false;
+    gameStarted = startNow;
+    cutscene = null;
+    cutscenePlayed = false;
+    greySpawned = false;
+    encounterState = null;
+    dayMode = false;
+    post1000Mode = false;
+    shieldUntil = 0;
+    magnetUntil = 0;
     frame = 0;
+    pauseButton.textContent = "⏸";
+    pauseButton.setAttribute("aria-label", "Pause");
+    pauseButton.title = "Pause";
+    powerupNotice = "";
+    powerupNoticeUntil = 0;
 
     nextObstacle = 100;
     nextCoin = 120;
+    nextGap = 210;
     reachedMilestones = [];
 
     messageText.classList.remove("show");
 
     updateStats();
-    loop();
+    if (startNow) {
+        loop();
+    } else {
+        drawIntroScreen();
+    }
+}
+
+function drawIntroScreen() {
+    ctx.fillStyle = getSkyColor(0);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // A few quiet stars keep the original game atmosphere.
+    ctx.fillStyle = "rgba(255,255,255,.4)";
+    for (let i = 0; i < 18; i++) {
+        ctx.fillRect((i * 97) % canvas.width, (i * 37) % 175, 2, 2);
+    }
+
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 200, canvas.width, 2);
+    drawGhost();
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 18px monospace";
+    ctx.fillText("READY, LITTLE GHOST?", canvas.width / 2, 55);
+    ctx.font = "12px monospace";
+    ctx.fillStyle = "#e5dafa";
+    ctx.fillText("SPACE / CLICK  ·  JUMP", canvas.width / 2, 91);
+    ctx.fillText("JUMP AGAIN IN THE AIR  ·  DOUBLE JUMP", canvas.width / 2, 116);
+    ctx.fillText("COLLECT COINS, SHIELDS & MAGNETS", canvas.width / 2, 141);
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = "#d7b8ff";
+    ctx.fillText("PRESS ENTER TO START", canvas.width / 2, 178);
+}
+
+function drawPowerupHUD() {
+    const active = [];
+    if (frame < shieldUntil) active.push({ label: "SHIELD", until: shieldUntil, color: "#ff626f" });
+    if (frame < magnetUntil) active.push({ label: "COIN MAGNET", until: magnetUntil, color: "#e78bff" });
+
+    active.forEach((item, index) => {
+        const x = 16;
+        const y = 18 + index * 25;
+        const remaining = Math.max(0, Math.min(1, (item.until - frame) / 600));
+        ctx.save();
+        ctx.font = "bold 10px monospace";
+        ctx.textAlign = "left";
+        ctx.fillStyle = "rgba(255,255,255,.92)";
+        ctx.fillText(item.label, x, y);
+        ctx.fillStyle = "rgba(255,255,255,.18)";
+        ctx.fillRect(x, y + 6, 104, 3);
+        ctx.fillStyle = item.color;
+        ctx.globalAlpha = 0.35 + remaining * 0.65;
+        ctx.fillRect(x, y + 6, 104 * remaining, 3);
+        ctx.restore();
+    });
+
+    if (powerupNotice && frame < powerupNoticeUntil) {
+        const fade = Math.min(1, (powerupNoticeUntil - frame) / 22);
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.textAlign = "center";
+        ctx.font = "bold 13px monospace";
+        ctx.fillStyle = "white";
+        ctx.shadowColor = "#b78aff";
+        ctx.shadowBlur = 12;
+        ctx.fillText(powerupNotice, canvas.width / 2, 27);
+        ctx.restore();
+    }
 }
 
 function updateStats() {
@@ -472,53 +646,216 @@ function updateStats() {
 
 // CONTROLS
 function jump() {
-    if (!gameOver && !player.jumping) {
-        player.velocity = -12;
+    if (gameOver || paused || cutscene) return;
+    if (player.jumpsUsed < 2) {
+        player.velocity = player.jumpsUsed === 0 ? -12 : -10;
         player.jumping = true;
+        player.jumpsUsed++;
     }
 }
 
+function togglePause() {
+    if (gameOver) return;
+    paused = !paused;
+    pauseButton.textContent = paused ? "▶" : "⏸";
+    pauseButton.setAttribute("aria-label", paused ? "Resume" : "Pause");
+    pauseButton.title = paused ? "Resume" : "Pause";
+    if (paused) {
+        messageText.classList.remove("show");
+        drawPauseOverlay();
+    } else {
+        messageText.classList.remove("show");
+        if (!animationPending) loop();
+    }
+}
+
+function drawPauseOverlay() {
+    ctx.fillStyle = "rgba(0,0,0,.48)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "white";
+    ctx.font = "bold 22px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("PAUSED", canvas.width / 2, 112);
+    ctx.font = "12px monospace";
+    ctx.fillText("PRESS P OR RESUME", canvas.width / 2, 137);
+}
+
 document.addEventListener("keydown", e => {
+    if (e.code === "Enter" && (!gameStarted || gameOver)) {
+        e.preventDefault();
+        restart(true);
+        return;
+    }
     if (e.code === "Space") {
         e.preventDefault();
         jump();
     }
+    if (e.code === "KeyP" && !e.repeat) togglePause();
 });
 
 canvas.addEventListener("click", jump);
 
+// 1000-POINT MEETING SCENE
+function drawSceneGhost(x, y, color, bob = 0) {
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, 35);
+    ctx.lineTo(0, 13);
+    ctx.arc(14, 13, 14, Math.PI, 0);
+    ctx.lineTo(28, 35);
+    ctx.quadraticCurveTo(24, 30, 20, 35);
+    ctx.quadraticCurveTo(14, 40, 10, 35);
+    ctx.quadraticCurveTo(5, 30, 0, 35);
+    ctx.fill();
+    ctx.fillStyle = "#25252b";
+    ctx.beginPath();
+    ctx.arc(9, 15, 2, 0, Math.PI * 2);
+    ctx.arc(20, 15, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(14.5, 19, 3, 0.15, Math.PI - 0.15);
+    ctx.strokeStyle = "#25252b";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+}
+
+function mixHex(a, b, amount) {
+    const ca = a.match(/[0-9a-f]{2}/gi).map(v => parseInt(v, 16));
+    const cb = b.match(/[0-9a-f]{2}/gi).map(v => parseInt(v, 16));
+    return "#" + ca.map((v, i) => Math.round(v + (cb[i] - v) * amount)
+        .toString(16).padStart(2, "0")).join("");
+}
+
+function getPostSceneShade() {
+    // Match obstacle contrast to the current sky without introducing bright yellow.
+    const cycle = (frame % 1800) / 1800;
+    const sunrise = cycle < 0.38
+        ? cycle / 0.38
+        : 1 - (cycle - 0.38) / 0.62;
+    const amount = Math.max(0, Math.min(1, sunrise));
+    return {
+        greenLight: mixHex("#31513b", "#45694a", amount),
+        greenDark: mixHex("#172b22", "#263b2b", amount),
+        plum: mixHex("#49364f", "#60465b", amount),
+        plumGlow: mixHex("#263329", "#493746", amount)
+    };
+}
+
+function getPostSceneSky() {
+    // Slow evening progression: deep navy -> clear light blue -> soft sunset rose.
+    const t = Math.max(0, Math.min(1, frame / 7200));
+    const blue = Math.max(0, Math.min(1, t / 0.62));
+    const rose = Math.max(0, Math.min(1, (t - 0.62) / 0.38));
+    return mixHex(mixHex("#080B1C", "#83b9d8", blue), "#b97878", rose);
+}
+
+function drawEncounterDialogue() {
+    if (!encounterState) return;
+    // Both ghosts stay visible at their actual positions while the world keeps running.
+    drawSceneGhost(encounterState.greyX, 165, "#aeb4c2", Math.sin(encounterState.frames * 0.12) * 2);
+    const lines = [
+        "WHITE: You came... I was beginning to think you wouldn't.",
+        "GREY: Haha... You didn't think I'd miss this, did you?",
+        "WHITE: You haven't changed...",
+        "GREY: Yeah. I know.",
+        "WHITE: When you meet him, tell him that—",
+        "GREY: Gotcha. I'll tell him.",
+        "WHITE: Then you'd better get going.",
+        "GREY: See ya."
+    ];
+    // Give each line room to breathe; the encounter stays part of live gameplay.
+    const lineDuration = 165;
+    const index = Math.min(lines.length - 1, Math.floor(encounterState.frames / lineDuration));
+    const line = lines[index];
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.font = "bold 13px monospace";
+    const width = Math.min(540, ctx.measureText(line).width + 28);
+    ctx.fillStyle = "rgba(255,255,255,.94)";
+    ctx.beginPath();
+    ctx.roundRect(canvas.width / 2 - width / 2, 35, width, 34, 9);
+    ctx.fill();
+    ctx.fillStyle = "#252536";
+    ctx.fillText(line, canvas.width / 2, 56);
+    ctx.restore();
+
+    encounterState.frames++;
+    if (encounterState.frames >= lines.length * lineDuration) {
+        // Grey takes over exactly where he stopped; White remains behind as scenery.
+        const whitePosition = player.x;
+        player.x = encounterState.greyX;
+        player.color = "#aeb4c2";
+        obstacles.push({ x: whitePosition, y: 165, width: 28, height: 35, type: "whiteghost" });
+        encounterState = null;
+        cutscenePlayed = true;
+        post1000Mode = true;
+        nextGap = frame + 115;
+    }
+}
+
 // MAIN GAME LOOP
 function loop() {
-    if (gameOver) return;
+    if (!gameStarted || gameOver || paused) return;
+    if (!gameStarted || gameOver || paused) return;
 
     const currentScore = Math.floor(score / 5) + bonusPoints;
+    // Ease the whole world down while the ghosts speak, without pausing gameplay.
+    const movementSpeed = encounterState ? speed * 0.42 : speed;
 
     // Sky
+    // Keep the original gameplay sky and background unchanged through the encounter.
     ctx.fillStyle = getSkyColor(currentScore);
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Decorative stars
     ctx.fillStyle = "rgba(255,255,255,0.35)";
-
     for (let i = 0; i < 18; i++) {
         const x = (i * 97 + frame * 0.08) % canvas.width;
         const y = (i * 37) % 175;
-
         ctx.fillRect(x, y, 2, 2);
     }
 
-    // Ground
-    ctx.fillStyle = "white";
-    ctx.fillRect(0, 200, canvas.width, 2);
+    // In-game power-up labels and fading duration bars
+    drawPowerupHUD();
 
-    // Ghost physics
+    // Ground gaps are the main ground hazard; jump over the missing platforms.
+    if (post1000Mode && frame >= nextGap) {
+        groundGaps.push({ x: canvas.width, width: 52 + Math.random() * 24 });
+        nextGap = frame + 210 + Math.random() * 115;
+    }
+    groundGaps.forEach(g => { g.x -= movementSpeed; });
+    groundGaps = groundGaps.filter(g => g.x + g.width > -10);
+
+    ctx.fillStyle = "white";
+    let groundX = 0;
+    groundGaps.forEach(g => {
+        if (g.x > groundX) ctx.fillRect(groundX, 200, g.x - groundX, 2);
+        groundX = Math.max(groundX, g.x + g.width);
+    });
+    if (groundX < canvas.width) ctx.fillRect(groundX, 200, canvas.width - groundX, 2);
+
+    // Ghost physics: the ghost only lands where ground is present.
     player.y += player.velocity;
     player.velocity += 0.6;
 
-    if (player.y >= 165) {
+    const ghostCenterX = player.x + player.width / 2;
+    const overGap = post1000Mode && groundGaps.some(g =>
+        player.x + player.width > g.x && player.x < g.x + g.width
+    );
+    if (player.y >= 165 && !overGap) {
         player.y = 165;
         player.velocity = 0;
         player.jumping = false;
+        player.jumpsUsed = 0;
+    } else if (overGap && player.y + player.height >= 200) {
+        // Falling into a hole is a fatal hazard, just like hitting a solid obstacle.
+        endGame();
+        return;
+    }
+    if (player.y > canvas.height + 10) {
+        endGame();
+        return;
     }
 
     drawGhost();
@@ -526,33 +863,60 @@ function loop() {
     // Obstacles
     frame++;
 
-    if (frame >= nextObstacle) {
+    if (frame >= nextObstacle && (Math.floor(score / 5) + bonusPoints < 1000 || post1000Mode)) {
         createObstacle();
 
         const minDelay = Math.max(42, 85 - speed * 3);
         const maxDelay = Math.max(65, 125 - speed * 2);
+        nextObstacle = frame + minDelay + Math.random() * (maxDelay - minDelay);
+    }
 
-        nextObstacle = frame +
-            minDelay + Math.random() * (maxDelay - minDelay);
+    // Grey is introduced as part of the ordinary obstacle stream, not as a cutscene.
+    const liveScore = Math.floor(score / 5) + bonusPoints;
+    if (liveScore >= 1000 && !greySpawned && !cutscenePlayed && frame >= nextObstacle - 1) {
+        obstacles.push({ x: canvas.width, y: 165, width: 28, height: 35, type: "greyghost" });
+        greySpawned = true;
+        nextObstacle = frame + 150;
     }
 
     obstacles.forEach(o => {
-        o.x -= speed;
+        if (gameOver) return;
+        o.x -= movementSpeed;
         drawObstacle(o);
 
-        const padding = 5;
+        // Grey is a friendly encounter: stop him beside White and let the game world continue.
+        if (o.type === "greyghost" && !encounterState && o.x <= player.x + 58) {
+            encounterState = { frames: 0, greyX: o.x };
+            o.x = -100;
+            return;
+        }
 
-        if (
-            player.x + padding < o.x + o.width - padding &&
-            player.x + player.width - padding > o.x + padding &&
-            player.y + padding < o.y + o.height &&
-            player.y + player.height - padding > o.y
-        ) {
-            endGame();
+        // Check collisions against every solid obstacle (ground and flying).
+        // Slightly inset hitboxes keep the visual edges fair without letting hits pass through.
+        const paddingX = o.type === "flying" ? 5 : 3;
+        const paddingY = o.type === "flying" ? 4 : 3;
+        const hit =
+            player.x + 4 < o.x + o.width - paddingX &&
+            player.x + player.width - 4 > o.x + paddingX &&
+            player.y + 4 < o.y + o.height - paddingY &&
+            player.y + player.height - 3 > o.y + paddingY;
+
+        if (hit) {
+            if (frame < shieldUntil) {
+                shieldUntil = 0;
+                o.x = -100;
+                showMessage("SHIELD SAVED YOU!", 1300);
+            } else {
+                endGame();
+                return;
+            }
         }
     });
 
     obstacles = obstacles.filter(o => o.x > -50);
+
+    // The short conversation overlays ordinary gameplay; sky, ground and hazards stay live.
+    drawEncounterDialogue();
 
     // Coins appear independently
     if (frame >= nextCoin) {
@@ -562,7 +926,7 @@ function loop() {
 
     // Move and collect coins
     coins.forEach(c => {
-        c.x -= speed;
+        c.x -= movementSpeed;
         drawCoin(c);
 
         const dx = (player.x + 14) - c.x;
@@ -580,9 +944,44 @@ function loop() {
 
     coins = coins.filter(c => c.x > -20 && !c.collected);
 
+    // Power-ups spawn occasionally
+    if (frame % 520 === 0 && Math.random() < 0.75) createPowerup();
+
+    powerups.forEach(p => {
+        p.x -= movementSpeed;
+        drawPowerup(p);
+        const dx = (player.x + 14) - p.x;
+        const dy = (player.y + 17) - p.y;
+        if (Math.sqrt(dx * dx + dy * dy) < 28) {
+            if (p.type === "shield") {
+                shieldUntil = frame + 600; // 10 seconds at 60 FPS
+                powerupNotice = "SHIELD COLLECTED!";
+                powerupNoticeUntil = frame + 100;
+            } else {
+                magnetUntil = frame + 600;
+                powerupNotice = "COIN MAGNET!";
+                powerupNoticeUntil = frame + 100;
+            }
+            p.x = -100;
+        }
+    });
+    powerups = powerups.filter(p => p.x > -30);
+
+    // Active magnet gently pulls coins toward the ghost
+    if (frame < magnetUntil) {
+        coins.forEach(c => {
+            const dx = (player.x + 14) - c.x;
+            const dy = (player.y + 17) - c.y;
+            if (Math.sqrt(dx * dx + dy * dy) < 145) {
+                c.x += dx * 0.075;
+                c.y += dy * 0.075;
+            }
+        });
+    }
     // Score
     score++;
     const newScore = Math.floor(score / 5) + bonusPoints;
+
 
     if (score % 500 === 0) {
         speed += 0.5;
@@ -597,12 +996,16 @@ function loop() {
             !reachedMilestones.includes(m.score)
         ) {
             reachedMilestones.push(m.score);
-            showMessage(m.text);
+            if (m.score !== 1000) showMessage(m.text);
         }
     });
 
-    if (!gameOver) {
-        requestAnimationFrame(loop);
+    if (!gameOver && !paused && !animationPending) {
+        animationPending = true;
+        requestAnimationFrame(() => {
+            animationPending = false;
+            loop();
+        });
     }
 }
 
@@ -637,10 +1040,12 @@ function endGame() {
 
     ctx.font = "12px monospace";
     ctx.textAlign = "center";
-    ctx.fillText("PRESS RESTART TO TRY AGAIN", 375, 120);
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = "#e5dafa";
+    ctx.fillText("PRESS ENTER OR ↻ TO TRY AGAIN", 375, 120);
 }
 
-restart();
+restart(false);
 </script>
 
 </body>
